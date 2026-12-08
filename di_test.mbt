@@ -1,5 +1,5 @@
 // Tests live in a black-box test package: they exercise exactly the API
-// consumers will see, qualified as @di.
+// consumers will see, qualified as @do.
 
 ///|
 /// Renders "ok" when `run` succeeds, or the raised error as text.
@@ -10,9 +10,9 @@ fn describe(run : () -> Unit raise) -> String {
   } catch {
     error =>
       // Real consumers extract fields by pattern matching on the suberror.
-      if error is @di.ServiceError::NotProvided(name) {
+      if error is @do.ServiceError::NotProvided(name) {
         "NotProvided(\{name})"
-      } else if error is @di.ServiceError::Cyclic(name) {
+      } else if error is @do.ServiceError::Cyclic(name) {
         "Cyclic(\{name})"
       } else if error is Kaboom(message) {
         "Kaboom(\{message})"
@@ -35,9 +35,9 @@ struct Counter {
 
 ///|
 test "get builds once and memoizes" {
-  let scope = @di.Scope::new()
+  let scope = @do.Scope::new()
   let builds : Array[Int32] = [0]
-  let key : @di.Key[Counter] = @di.Key::new("counter")
+  let key : @do.Key[Counter] = @do.Key::new("counter")
   scope.provide(key, _ => {
     builds[0] += 1
     { n: 41, }
@@ -60,9 +60,9 @@ struct Repo {
 
 ///|
 test "resolves dependency chains through the scope" {
-  let scope = @di.Scope::new()
-  let db_key : @di.Key[Db] = @di.Key::new("db")
-  let repo_key : @di.Key[Repo] = @di.Key::new("repo")
+  let scope = @do.Scope::new()
+  let db_key : @do.Key[Db] = @do.Key::new("db")
+  let repo_key : @do.Key[Repo] = @do.Key::new("repo")
   scope.provide(db_key, _ => { url: "sqlite::memory:", })
   scope.provide(repo_key, scope => { db: scope.get(db_key), })
   inspect(scope.get(repo_key).db.url, content="sqlite::memory:")
@@ -70,8 +70,8 @@ test "resolves dependency chains through the scope" {
 
 ///|
 test "raises NotProvided for unknown keys" {
-  let scope = @di.Scope::new()
-  let ghost : @di.Key[Db] = @di.Key::new("ghost")
+  let scope = @do.Scope::new()
+  let ghost : @do.Key[Db] = @do.Key::new("ghost")
   inspect(
     describe(() => ignore(scope.get(ghost))),
     content="NotProvided(ghost)",
@@ -80,9 +80,9 @@ test "raises NotProvided for unknown keys" {
 
 ///|
 test "raises Cyclic on circular dependencies" {
-  let scope = @di.Scope::new()
-  let a_key : @di.Key[Db] = @di.Key::new("a")
-  let b_key : @di.Key[Repo] = @di.Key::new("b")
+  let scope = @do.Scope::new()
+  let a_key : @do.Key[Db] = @do.Key::new("a")
+  let b_key : @do.Key[Repo] = @do.Key::new("b")
   scope.provide(a_key, scope => {
     ignore(scope.get(b_key))
     { url: "a", }
@@ -96,9 +96,9 @@ test "raises Cyclic on circular dependencies" {
 
 ///|
 test "a failed provider can be retried" {
-  let scope = @di.Scope::new()
+  let scope = @do.Scope::new()
   let attempts : Array[Int32] = [0]
-  let key : @di.Key[Counter] = @di.Key::new("flaky")
+  let key : @do.Key[Counter] = @do.Key::new("flaky")
   scope.provide(key, _ => {
     attempts[0] += 1
     if attempts[0] < 2 {
@@ -120,11 +120,11 @@ struct Handle {
 
 ///|
 test "shutdown runs built services newest-first and skips unbuilt ones" {
-  let scope = @di.Scope::new()
+  let scope = @do.Scope::new()
   let mut ran = ""
-  let a_key : @di.Key[Handle] = @di.Key::new("a")
-  let b_key : @di.Key[Handle] = @di.Key::new("b")
-  let never_key : @di.Key[Handle] = @di.Key::new("never")
+  let a_key : @do.Key[Handle] = @do.Key::new("a")
+  let b_key : @do.Key[Handle] = @do.Key::new("b")
+  let never_key : @do.Key[Handle] = @do.Key::new("never")
   scope.provide_with_shutdown(a_key, _ => { tag: "A", }, h => {
     ran = "\{ran}shutdown-\{h.tag},"
   })
@@ -143,10 +143,10 @@ test "shutdown runs built services newest-first and skips unbuilt ones" {
 
 ///|
 test "shutdown collects hook failures but still runs remaining hooks" {
-  let scope = @di.Scope::new()
+  let scope = @do.Scope::new()
   let ran : Array[String] = []
-  let bad_key : @di.Key[Handle] = @di.Key::new("bad")
-  let good_key : @di.Key[Handle] = @di.Key::new("good")
+  let bad_key : @do.Key[Handle] = @do.Key::new("bad")
+  let good_key : @do.Key[Handle] = @do.Key::new("good")
   scope.provide_with_shutdown(bad_key, _ => { tag: "BAD", }, _h => {
     raise Kaboom("hook exploded")
   })

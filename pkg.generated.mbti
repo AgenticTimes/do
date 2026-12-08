@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "meetai/di"
+package "AgenticTimes/do"
 
 import {
   "moonbitlang/core/debug",
