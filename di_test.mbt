@@ -164,3 +164,15 @@ test "shutdown collects hook failures but still runs remaining hooks" {
   inspect(failures.length(), content="1")
   inspect(failures[0].0, content="bad")
 }
+
+///|
+test "the memoized instance lives in the key, not the scope" {
+  let key : @do.Key[Counter] = @do.Key::new("shared")
+  let s1 = @do.Scope::new()
+  let s2 = @do.Scope::new()
+  s1.provide(key, _ => { n: 41, })
+  ignore(s1.get(key))
+  // Same Key, different scope: returns s1's instance without even needing
+  // a provider registered in s2. Share keys only within one scope graph.
+  inspect(s2.get(key).n, content="41")
+}

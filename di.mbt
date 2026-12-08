@@ -24,8 +24,9 @@ pub suberror ServiceError {
 /// Typed handle to a service slot. Declare one per service, ideally as a
 /// top-level constant: `let db_key : @do.Key[Db] = @do.Key::new("db")`.
 ///
-/// The key owns the memoized instance, so independent scopes resolve the
-/// same key into independent instances.
+/// The key also owns the memoized instance: sharing a `Key` value shares
+/// its instance across scopes (and even lets another scope adopt it without
+/// re-registering). Declare one key per service and one scope per process.
 pub struct Key[T] {
   priv name : String
   priv mut instance : T?
