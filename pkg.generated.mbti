@@ -1,0 +1,36 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "meetai/di"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+#derive(@debug.Debug)
+pub suberror ServiceError {
+  NotProvided(String)
+  Cyclic(String)
+  ShutdownFailed(String, String)
+}
+
+// Types and methods
+pub struct Key[T] {
+  // private fields
+}
+pub fn[T] Key::name(Self[T]) -> String
+pub fn[T] Key::new(String) -> Self[T]
+
+pub struct Scope {
+  // private fields
+}
+pub fn[T] Scope::get(Self, Key[T]) -> T raise
+pub fn Scope::new() -> Self
+pub fn[T] Scope::provide(Self, Key[T], (Self) -> T raise) -> Unit
+pub fn[T] Scope::provide_with_shutdown(Self, Key[T], (Self) -> T raise, (T) -> Unit raise) -> Unit
+pub fn Scope::shutdown(Self) -> Array[(String, ServiceError)]
+
+// Type aliases
+
+// Traits
