@@ -6,19 +6,22 @@ MoonBit 的惰性依赖注入容器，设计上对标 Go 的 [samber/do](https:/
 
 纯 `moonbitlang/core` 实现，零反射、零 FFI，各后端（native / wasm / js）通用。
 
-## 与 samber/do 的差异
+## 为什么需要 Key
 
-samber/do 通过反射用类型参数 `Invoke[T]()` 定位服务；MoonBit 没有运行时反射，因此改用**显式的类型化 `Key[T]`** 作为服务句柄——每个服务声明一个常量 key，其余体验一致。
+samber/do 用**类型**定位服务：`do.Provide(injector, NewUserStore)` 和 `do.Invoke[*Greeter](injector)` 背后靠 `reflect` 把构造函数的返回类型变成运行时服务名。MoonBit 的泛型在运行时擦除——没有 `reflect.TypeOf` 可以当索引。显式的类型化 `Key[T]` 就是反射的替代品：每个服务一个常量，只声明一次。
+
+其余全部一一对应：
 
 | samber/do | AgenticTimes/do |
 |---|---|
-| `do.Provide(inj, name, fn)` | `scope.provide(key, make)` |
-| `do.Invoke[T](inj)` | `scope.get(key)` |
-| `do.Shutdown(inj)` | `scope.shutdown()` |
+| `injector := do.New()` | `let scope = @do.Scope::new()` |
+| `do.Provide(injector, NewUserStore)` | `scope.provide(store_key, ...)` |
+| provider 里的 `do.MustInvoke[UserStore](i)` | provider 里的 `scope.get(store_key)` |
+| `do.Invoke[*Greeter](injector)` | `scope.get(greeter_key)` |
+| `do.Shutdown(injector)` | `scope.shutdown()` |
 | `Service.Shutdowner` 接口 | `provide_with_shutdown(key, make, hook)` |
-| 按类型（反射）定位 | 按显式 `Key[T]` 定位 |
 
-## 安装
+
 
 ```bash
 moon add AgenticTimes/do
@@ -34,23 +37,45 @@ import {
 
 ## 用法
 
+samber/do README 的示例（用户存储 + 问候器），逐行平移：
+
 ```moonbit
-// 1. 每个服务声明一个类型化 key（顶层常量）。
-let db_key : @do.Key[Db] = @do.Key::new("db")
-let repo_key : @do.Key[Repo] = @do.Key::new("repo")
+// --- 服务定义 ---
+struct MemoryUserStore {}
 
-// 2. 注册惰性 provider，依赖在 provider 内通过同一个 scope 解析。
+fn MemoryUserStore::get_name(_self : MemoryUserStore, _id : Int) -> String {
+  "Alice"
+}
+
+struct Greeter {
+  store : MemoryUserStore
+}
+
+fn Greeter::greet(self : Greeter, id : Int) -> String {
+  "Hello, " + self.store.get_name(id)
+}
+
+// --- key：每个服务一个，只声明一次（这就是被反射藏掉的部分） ---
+let store_key : @do.Key[MemoryUserStore] = @do.Key::new("user_store")
+let greeter_key : @do.Key[Greeter] = @do.Key::new("greeter")
+
+// --- 装配 ---
 let scope = @do.Scope::new()
-scope.provide(db_key, _ => Db::open("sqlite::memory:"))
-scope.provide_with_shutdown(repo_key, scope => Repo::new(scope.get(db_key)), repo =>
-  repo.close())
+scope.provide(store_key, _ => MemoryUserStore::{})
+// 下面这行就是我们的 do.MustInvoke[UserStore](i)
+scope.provide(greeter_key, scope => Greeter::{ store: scope.get(store_key) })
 
-// 3. 首次 get 时构建并记忆化；后续 get 返回同一实例。
-let repo = scope.get(repo_key)
+// --- 解析（我们的 do.Invoke[*Greeter](injector)） ---
+let greeter = scope.get(greeter_key)
+println(greeter.greet(1)) // Hello, Alice
+```
 
-// 4. 优雅关闭：已构建服务按逆序执行钩子，失败的钩子被收集而不中断。
+优雅关闭——已构建服务按逆序执行钩子，失败被收集而不中断：
+
+```moonbit
 let failures : Array[(String, @do.ServiceError)] = scope.shutdown()
 ```
+
 
 错误处理：`Scope::get` 可能抛出 `@do.ServiceError`（`NotProvided` / `Cyclic`），或透传 provider 自身抛出的任意错误。消费方用 `is` 模式解构：
 
@@ -72,6 +97,7 @@ try {
 
 - **惰性 + 单次**：provider 在首次 `get` 时执行，实例记忆化在 `Key[T]` 内部；provider 抛错不留状态，下次 `get` 可重试。
 - **循环依赖**：构建中再次解析同一 key 会抛 `Cyclic`，不会死循环。
+- **Key 即身份**：实例记忆化在 `Key` 值里，共享 `Key` 即共享实例（跨 scope 亦然）。约定：每个服务一个 key，每个进程一个 scope。
 - **关闭顺序**：按"创建完成"的逆序执行，未构建过的服务跳过；钩子失败不中断其余清理，失败以 `(服务名, ServiceError)` 数组返回。
 - **线程模型**：容器非线程安全。适用于单事件循环的 async 服务（如 `moonbitlang/core/async` 的 HTTP server）；不要在 provider 内 await——依赖图应在启动时同步构建。
 
