@@ -18,7 +18,7 @@ What `do` does instead is make that value invisible:
 | samber/do | AgenticTimes/do |
 |---|---|
 | `injector := do.New()` | `let scope = @do.Scope::new()` |
-| `do.Provide(injector, NewUserStore)` | `let store = scope.provide("user_store", ...)` |
+| `do.Provide(injector, NewUserStore)` | `let store = scope.provide(_ => ...)` |
 | `do.MustInvoke[UserStore](i)` inside a provider | `scope.get(store)` inside a provider |
 | `do.Invoke[*Greeter](injector)` | `scope.build("greeter", ...)` |
 | `do.Shutdown(injector)` | `scope.shutdown()` |
@@ -58,12 +58,13 @@ fn Greeter::greet(self : Greeter, id : Int) -> String {
 }
 
 // --- wiring: provide returns the handle, T inferred from the provider ---
+// names are optional diagnostics; omit them and services get auto-named
 let scope = @do.Scope::new()
-let store = scope.provide("user_store", _ => MemoryUserStore::{})
+let store = scope.provide(_ => MemoryUserStore::{})
 
 // `scope.get(store)` inside a provider is our do.MustInvoke[UserStore](i).
 // build = register + resolve now: the entry service never touches a key.
-let greeter = scope.build("greeter", scope => Greeter::{ store: scope.get(store) })
+let greeter = scope.build(scope => Greeter::{ store: scope.get(store) })
 println(greeter.greet(1)) // Hello, Alice
 
 // --- graceful shutdown: hooks registered via shutdown=..., newest first ---
@@ -73,7 +74,7 @@ let failures : Array[(String, @do.ServiceError)] = scope.shutdown()
 A provider with a cleanup hook:
 
 ```moonbit
-let db_key = scope.provide("db", _ => Db::open("sqlite::memory:"), shutdown=db => {
+let db_key = scope.provide(_ => Db::open("sqlite::memory:"), name="db", shutdown=db => {
   db.close()
 })
 ```
@@ -99,6 +100,7 @@ try {
 - **Lazy + once**: a provider runs on the first `get`/`build`; the instance is memoized inside its key. A failing provider leaves no state behind, so the next resolve retries.
 - **Cycles**: resolving a key that is still building raises `Cyclic` instead of looping forever.
 - **Keys are the identity**: the memoized instance lives in the `Key` value, so sharing a key shares its instance, even across scopes. Keep keys inside one scope's wiring graph.
+- **Names are optional diagnostics**: pass `name="db"` when you want `Cyclic("db")`-style errors instead of auto-generated `svc#N`.
 - **Shutdown order**: hooks run in reverse completion order; never-built services are skipped. Hook failures do not stop the rest — they come back as an `Array[(String, ServiceError)]`.
 - **Threading**: the container is not thread-safe. Share one scope per async event loop (e.g. a `moonbitlang/core/async` HTTP server) and never await inside a provider — build the dependency graph eagerly at boot instead.
 
