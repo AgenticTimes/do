@@ -22,7 +22,7 @@ pub suberror ServiceError {
 
 ///|
 /// Typed handle to a service slot. Declare one per service, ideally as a
-/// top-level constant: `let db_key : @di.Key[Db] = @di.Key::new("db")`.
+/// top-level constant: `let db_key : @do.Key[Db] = @do.Key::new("db")`.
 ///
 /// The key owns the memoized instance, so independent scopes resolve the
 /// same key into independent instances.
@@ -43,13 +43,6 @@ pub fn[T] Key::name(self : Key[T]) -> String {
 }
 
 ///|
-/// Lifecycle state of a service inside one scope.
-priv enum State {
-  Building
-  Ready
-}
-
-///|
 /// A lazy service container in the spirit of Go's samber/do.
 ///
 /// * Providers run at most once, on first [Scope::get].
@@ -60,18 +53,27 @@ priv enum State {
 /// Not thread-safe: share one scope per async event loop, and never await
 /// inside a provider — build the dependency graph eagerly at boot instead.
 pub struct Scope {
-  priv states : @hashmap.HashMap[String, State]
+  /// Names of providers currently running — the cycle detector behind
+  /// `Cyclic` errors. A finished service is only tracked by its key's
+  /// memoized instance; there is no separate "ready" state.
+  priv building : @hashset.HashSet[String]
+  /// Erased providers: each closure runs `make` and stashes the instance
+  /// into its key, because a String-keyed map cannot carry the result type
+  /// `T` itself.
   priv inits : @hashmap.HashMap[String, (Scope) -> Unit raise]
+  /// Shutdown hooks registered through [Scope::provide_with_shutdown].
   priv hooks : @hashmap.HashMap[String, () -> Unit raise]
+  /// Service names in completion order; [Scope::shutdown] walks this
+  /// backwards, so dependencies always shut down after their dependents.
   priv order : Array[String]
 }
 
 ///|
 pub fn Scope::new() -> Scope {
   {
-    states: @hashmap.HashMap([], capacity=16),
-    inits: @hashmap.HashMap([], capacity=16),
-    hooks: @hashmap.HashMap([], capacity=16),
+    building: @hashset.HashSet([]),
+    inits: @hashmap.HashMap([]),
+    hooks: @hashmap.HashMap([]),
     order: [],
   }
 }
@@ -93,7 +95,7 @@ pub fn[T] Scope::provide(
 
 ///|
 /// Register a lazy provider with a shutdown hook. The hook runs only if the
-/// service was built, in reverse creation order relative to other built
+/// service was built, in reverse completion order relative to other built
 /// services.
 pub fn[T] Scope::provide_with_shutdown(
   self : Scope,
@@ -117,31 +119,33 @@ pub fn[T] Scope::provide_with_shutdown(
 ///
 /// Raises `NotProvided` when nothing is registered under the key, `Cyclic`
 /// when resolution re-enters a service that is still building, and otherwise
-/// propagates whatever the provider raised. A failed provider resets its
-/// state, so the next [Scope::get] retries it.
+/// propagates whatever the provider raised. A failed provider leaves no
+/// state behind, so the next [Scope::get] retries it.
 pub fn[T] Scope::get(self : Scope, key : Key[T]) -> T raise {
-  match self.states.get(key.name) {
-    Some(Ready) =>
-      match key.instance {
-        Some(instance) => instance
-        None => abort("di: '\{key.name}' is ready but has no instance")
-      }
-    Some(Building) => raise Cyclic(key.name)
+  // Cycle guard first: while `key` is building, any re-entry is a loop.
+  if self.building.contains(key.name) {
+    raise Cyclic(key.name)
+  }
+  // Memoized? Instance lives in the key, so this is the whole fast path.
+  if key.instance is Some(instance) {
+    return instance
+  }
+  let init = match self.inits.get(key.name) {
+    Some(init) => init
+    None => raise NotProvided(key.name)
+  }
+  self.building.insert(key.name)
+  // Clear the marker on every exit — success, provider failure, or the
+  // internal abort — so later resolves never see a phantom cycle.
+  defer self.building.remove(key.name)
+  init(self)
+  self.order.push(key.name)
+  match key.instance {
+    Some(instance) => instance
+    // Unreachable: the registered closure above always stashes the
+    // instance. Reaching this abort means a bug in di itself.
     None =>
-      match self.inits.get(key.name) {
-        Some(init) => {
-          self.states.set(key.name, Building)
-          errdefer self.states.remove(key.name)
-          init(self)
-          self.order.push(key.name)
-          self.states.set(key.name, Ready)
-          match key.instance {
-            Some(instance) => instance
-            None => abort("di: '\{key.name}' was built but set no instance")
-          }
-        }
-        None => raise NotProvided(key.name)
-      }
+      abort("di: internal error: provider for '\{key.name}' built nothing")
   }
 }
 
