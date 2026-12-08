@@ -52,7 +52,7 @@ struct Handle {
 test "get builds once and memoizes" {
   let scope = @do.Scope::new()
   let builds : Array[Int32] = [0]
-  let key = scope.provide("counter", _ => {
+  let key = scope.provide(_ => {
     builds[0] += 1
     { n: 41, }
   })
@@ -65,16 +65,16 @@ test "get builds once and memoizes" {
 ///|
 test "resolves dependency chains through the scope" {
   let scope = @do.Scope::new()
-  let db_key = scope.provide("db", _ => { url: "sqlite::memory:", })
-  let repo_key = scope.provide("repo", scope => { db: scope.get(db_key), })
+  let db_key = scope.provide(_ => { url: "sqlite::memory:", })
+  let repo_key = scope.provide(scope => { db: scope.get(db_key), })
   inspect(scope.get(repo_key).db.url, content="sqlite::memory:")
 }
 
 ///|
 test "build registers and resolves right away" {
   let scope = @do.Scope::new()
-  let db_key = scope.provide("db", _ => { url: "sqlite::memory:", })
-  let repo = scope.build("repo", scope => { db: scope.get(db_key), })
+  let db_key = scope.provide(_ => { url: "sqlite::memory:", })
+  let repo = scope.build(scope => { db: scope.get(db_key), })
   inspect(repo.db.url, content="sqlite::memory:")
 }
 
@@ -82,7 +82,7 @@ test "build registers and resolves right away" {
 test "raises NotProvided when a scope has no provider for the key" {
   let s1 = @do.Scope::new()
   let s2 = @do.Scope::new()
-  let ghost = s1.provide("ghost", _ => { url: "x", })
+  let ghost = s1.provide(_ => { url: "x", }, name="ghost")
   inspect(describe(() => ignore(s2.get(ghost))), content="NotProvided(ghost)")
 }
 
@@ -90,10 +90,13 @@ test "raises NotProvided when a scope has no provider for the key" {
 test "raises Cyclic on circular dependencies" {
   let scope = @do.Scope::new()
   let cell : Array[@do.Key[Counter]] = []
-  let a_key = scope.provide("a", scope => {
-    ignore(scope.get(cell[0]))
-    { n: 1, }
-  })
+  let a_key = scope.provide(
+    scope => {
+      ignore(scope.get(cell[0]))
+      { n: 1, }
+    },
+    name="a",
+  )
   cell.push(a_key)
   inspect(describe(() => ignore(scope.get(a_key))), content="Cyclic(a)")
 }
@@ -102,7 +105,7 @@ test "raises Cyclic on circular dependencies" {
 test "a failed provider can be retried" {
   let scope = @do.Scope::new()
   let attempts : Array[Int32] = [0]
-  let key = scope.provide("flaky", _ => {
+  let key = scope.provide(_ => {
     attempts[0] += 1
     if attempts[0] < 2 {
       raise Kaboom("first try fails")
@@ -120,13 +123,19 @@ test "a failed provider can be retried" {
 test "shutdown runs built services newest-first and skips unbuilt ones" {
   let scope = @do.Scope::new()
   let mut ran = ""
-  let a_key = scope.provide("a", _ => { tag: "A", }, shutdown=fn(h : Handle) {
+  let a_key = scope.provide(_ => { tag: "A", }, name="a", shutdown=fn(
+    h : Handle,
+  ) {
     ran = "\{ran}shutdown-\{h.tag},"
   })
-  let b_key = scope.provide("b", _ => { tag: "B", }, shutdown=fn(h : Handle) {
+  let b_key = scope.provide(_ => { tag: "B", }, name="b", shutdown=fn(
+    h : Handle,
+  ) {
     ran = "\{ran}shutdown-\{h.tag},"
   })
-  let _ = scope.provide("never", _ => { tag: "N", }, shutdown=fn(_h : Handle) {
+  let _ = scope.provide(_ => { tag: "N", }, name="never", shutdown=fn(
+    _h : Handle,
+  ) {
     ran = "\{ran}shutdown-N,"
   })
   ignore(scope.get(a_key))
@@ -140,10 +149,10 @@ test "shutdown runs built services newest-first and skips unbuilt ones" {
 test "shutdown collects hook failures but still runs remaining hooks" {
   let scope = @do.Scope::new()
   let ran : Array[String] = []
-  let bad_key = scope.provide("bad", _ => { tag: "BAD", }, shutdown=_h => {
+  let bad_key = scope.provide(_ => { tag: "BAD", }, name="bad", shutdown=_h => {
     raise Kaboom("hook exploded")
   })
-  let good_key = scope.provide("good", _ => { tag: "GOOD", }, shutdown=fn(
+  let good_key = scope.provide(_ => { tag: "GOOD", }, name="good", shutdown=fn(
     h : Handle,
   ) {
     ran.push(h.tag)
@@ -163,7 +172,7 @@ test "shutdown collects hook failures but still runs remaining hooks" {
 ///|
 test "the memoized instance lives in the key, not the scope" {
   let s1 = @do.Scope::new()
-  let key = s1.provide("shared", _ => { n: 41, })
+  let key = s1.provide(_ => { n: 41, })
   ignore(s1.get(key))
   let s2 = @do.Scope::new()
   // Same key, different scope: returns s1's instance. Share keys only
