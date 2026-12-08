@@ -6,20 +6,22 @@ A lazy dependency-injection container for MoonBit, modeled after Go's [samber/do
 
 Built on `moonbitlang/core` only — no reflection, no FFI, portable across backends (native / wasm / js).
 
-## Why keys exist
+## Where the key went
 
-samber/do finds services by *type*: `do.Provide(injector, NewUserStore)` and `do.Invoke[*Greeter](injector)` both rely on `reflect` to turn the constructor's return type into a runtime service name. MoonBit generics are erased at runtime — there is no `reflect.TypeOf` to index services with. The explicit typed `Key[T]` handle **is** the stand-in for that reflection: one constant per service, declared once.
+samber/do finds services by *type*: `reflect` turns the constructor's return type into a runtime service name. MoonBit generics are erased at runtime — no `reflect.TypeOf`, no macros — so **some** runtime value must carry the type; it cannot be wished away.
 
-Everything else maps 1:1:
+What `do` does instead is make that value invisible:
+
+- `provide` **returns** the typed key; `T` is inferred from your provider, so you never write `Key[T]` or construct one.
+- The entry-point service needs no key variable at all — `build` returns the service itself.
 
 | samber/do | AgenticTimes/do |
 |---|---|
 | `injector := do.New()` | `let scope = @do.Scope::new()` |
-| `do.Provide(injector, NewUserStore)` | `scope.provide(store_key, ...)` |
-| `do.MustInvoke[UserStore](i)` inside a provider | `scope.get(store_key)` inside a provider |
-| `do.Invoke[*Greeter](injector)` | `scope.get(greeter_key)` |
+| `do.Provide(injector, NewUserStore)` | `let store = scope.provide("user_store", ...)` |
+| `do.MustInvoke[UserStore](i)` inside a provider | `scope.get(store)` inside a provider |
+| `do.Invoke[*Greeter](injector)` | `scope.build("greeter", ...)` |
 | `do.Shutdown(injector)` | `scope.shutdown()` |
-| `Service.Shutdowner` interface | `provide_with_shutdown(key, make, hook)` |
 
 ## Install
 
@@ -55,28 +57,28 @@ fn Greeter::greet(self : Greeter, id : Int) -> String {
   "Hello, " + self.store.get_name(id)
 }
 
-// --- keys: one per service, declared once (this is what reflection hides) ---
-let store_key : @do.Key[MemoryUserStore] = @do.Key::new("user_store")
-let greeter_key : @do.Key[Greeter] = @do.Key::new("greeter")
-
-// --- wiring ---
+// --- wiring: provide returns the handle, T inferred from the provider ---
 let scope = @do.Scope::new()
-scope.provide(store_key, _ => MemoryUserStore::{})
-// this line is our `do.MustInvoke[UserStore](i)`
-scope.provide(greeter_key, scope => Greeter::{ store: scope.get(store_key) })
+let store = scope.provide("user_store", _ => MemoryUserStore::{})
 
-// --- resolve (our `do.Invoke[*Greeter](injector)`) ---
-let greeter = scope.get(greeter_key)
+// `scope.get(store)` inside a provider is our do.MustInvoke[UserStore](i).
+// build = register + resolve now: the entry service never touches a key.
+let greeter = scope.build("greeter", scope => Greeter::{ store: scope.get(store) })
 println(greeter.greet(1)) // Hello, Alice
-```
 
-Graceful shutdown — hooks of built services run newest-first; failures are collected instead of aborting the rest:
-
-```moonbit
+// --- graceful shutdown: hooks registered via shutdown=..., newest first ---
 let failures : Array[(String, @do.ServiceError)] = scope.shutdown()
 ```
 
-Error handling: `Scope::get` may raise `@do.ServiceError` (`NotProvided` / `Cyclic`) or propagate whatever the provider raised. Consumers destructure it with `is` patterns:
+A provider with a cleanup hook:
+
+```moonbit
+let db_key = scope.provide("db", _ => Db::open("sqlite::memory:"), shutdown=db => {
+  db.close()
+})
+```
+
+Error handling: `Scope::get` / `Scope::build` may raise `@do.ServiceError` (`NotProvided` / `Cyclic`) or propagate whatever the provider raised. Consumers destructure it with `is` patterns:
 
 ```moonbit
 try {
@@ -94,16 +96,16 @@ try {
 
 ## Semantics
 
-- **Lazy + once**: a provider runs on the first `get`; the instance is memoized inside its `Key[T]`. A failing provider leaves no state behind, so the next `get` retries.
+- **Lazy + once**: a provider runs on the first `get`/`build`; the instance is memoized inside its key. A failing provider leaves no state behind, so the next resolve retries.
 - **Cycles**: resolving a key that is still building raises `Cyclic` instead of looping forever.
-- **Keys are the identity**: the memoized instance lives in the `Key` value, so sharing a `Key` shares its instance, even across scopes. Declare one key per service and one scope per process.
+- **Keys are the identity**: the memoized instance lives in the `Key` value, so sharing a key shares its instance, even across scopes. Keep keys inside one scope's wiring graph.
 - **Shutdown order**: hooks run in reverse completion order; never-built services are skipped. Hook failures do not stop the rest — they come back as an `Array[(String, ServiceError)]`.
 - **Threading**: the container is not thread-safe. Share one scope per async event loop (e.g. a `moonbitlang/core/async` HTTP server) and never await inside a provider — build the dependency graph eagerly at boot instead.
 
 ## Development
 
 ```bash
-moon test                # 8 cases: memoization, injection, cycle detection, retry, key identity, shutdown order and failure collection
+moon test                # 9 cases: memoization, injection, build, cycle detection, retry, key identity, shutdown order and failure collection
 moon publish --dry-run   # validate before publishing
 ```
 

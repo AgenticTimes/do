@@ -34,21 +34,6 @@ struct Counter {
 }
 
 ///|
-test "get builds once and memoizes" {
-  let scope = @do.Scope::new()
-  let builds : Array[Int32] = [0]
-  let key : @do.Key[Counter] = @do.Key::new("counter")
-  scope.provide(key, _ => {
-    builds[0] += 1
-    { n: 41, }
-  })
-  let a = scope.get(key)
-  let b = scope.get(key)
-  a.n += 1
-  inspect("\{a.n} \{b.n} \{builds[0]}", content="42 42 1")
-}
-
-///|
 struct Db {
   url : String
 }
@@ -59,38 +44,57 @@ struct Repo {
 }
 
 ///|
+struct Handle {
+  tag : String
+}
+
+///|
+test "get builds once and memoizes" {
+  let scope = @do.Scope::new()
+  let builds : Array[Int32] = [0]
+  let key = scope.provide("counter", _ => {
+    builds[0] += 1
+    { n: 41, }
+  })
+  let a = scope.get(key)
+  let b = scope.get(key)
+  a.n += 1
+  inspect("\{a.n} \{b.n} \{builds[0]}", content="42 42 1")
+}
+
+///|
 test "resolves dependency chains through the scope" {
   let scope = @do.Scope::new()
-  let db_key : @do.Key[Db] = @do.Key::new("db")
-  let repo_key : @do.Key[Repo] = @do.Key::new("repo")
-  scope.provide(db_key, _ => { url: "sqlite::memory:", })
-  scope.provide(repo_key, scope => { db: scope.get(db_key), })
+  let db_key = scope.provide("db", _ => { url: "sqlite::memory:", })
+  let repo_key = scope.provide("repo", scope => { db: scope.get(db_key), })
   inspect(scope.get(repo_key).db.url, content="sqlite::memory:")
 }
 
 ///|
-test "raises NotProvided for unknown keys" {
+test "build registers and resolves right away" {
   let scope = @do.Scope::new()
-  let ghost : @do.Key[Db] = @do.Key::new("ghost")
-  inspect(
-    describe(() => ignore(scope.get(ghost))),
-    content="NotProvided(ghost)",
-  )
+  let db_key = scope.provide("db", _ => { url: "sqlite::memory:", })
+  let repo = scope.build("repo", scope => { db: scope.get(db_key), })
+  inspect(repo.db.url, content="sqlite::memory:")
+}
+
+///|
+test "raises NotProvided when a scope has no provider for the key" {
+  let s1 = @do.Scope::new()
+  let s2 = @do.Scope::new()
+  let ghost = s1.provide("ghost", _ => { url: "x", })
+  inspect(describe(() => ignore(s2.get(ghost))), content="NotProvided(ghost)")
 }
 
 ///|
 test "raises Cyclic on circular dependencies" {
   let scope = @do.Scope::new()
-  let a_key : @do.Key[Db] = @do.Key::new("a")
-  let b_key : @do.Key[Repo] = @do.Key::new("b")
-  scope.provide(a_key, scope => {
-    ignore(scope.get(b_key))
-    { url: "a", }
+  let cell : Array[@do.Key[Counter]] = []
+  let a_key = scope.provide("a", scope => {
+    ignore(scope.get(cell[0]))
+    { n: 1, }
   })
-  scope.provide(b_key, scope => {
-    ignore(scope.get(a_key))
-    { db: { url: "x", }, }
-  })
+  cell.push(a_key)
   inspect(describe(() => ignore(scope.get(a_key))), content="Cyclic(a)")
 }
 
@@ -98,8 +102,7 @@ test "raises Cyclic on circular dependencies" {
 test "a failed provider can be retried" {
   let scope = @do.Scope::new()
   let attempts : Array[Int32] = [0]
-  let key : @do.Key[Counter] = @do.Key::new("flaky")
-  scope.provide(key, _ => {
+  let key = scope.provide("flaky", _ => {
     attempts[0] += 1
     if attempts[0] < 2 {
       raise Kaboom("first try fails")
@@ -114,24 +117,16 @@ test "a failed provider can be retried" {
 }
 
 ///|
-struct Handle {
-  tag : String
-}
-
-///|
 test "shutdown runs built services newest-first and skips unbuilt ones" {
   let scope = @do.Scope::new()
   let mut ran = ""
-  let a_key : @do.Key[Handle] = @do.Key::new("a")
-  let b_key : @do.Key[Handle] = @do.Key::new("b")
-  let never_key : @do.Key[Handle] = @do.Key::new("never")
-  scope.provide_with_shutdown(a_key, _ => { tag: "A", }, h => {
+  let a_key = scope.provide("a", _ => { tag: "A", }, shutdown=fn(h : Handle) {
     ran = "\{ran}shutdown-\{h.tag},"
   })
-  scope.provide_with_shutdown(b_key, _ => { tag: "B", }, h => {
+  let b_key = scope.provide("b", _ => { tag: "B", }, shutdown=fn(h : Handle) {
     ran = "\{ran}shutdown-\{h.tag},"
   })
-  scope.provide_with_shutdown(never_key, _ => { tag: "N", }, _h => {
+  let _ = scope.provide("never", _ => { tag: "N", }, shutdown=fn(_h : Handle) {
     ran = "\{ran}shutdown-N,"
   })
   ignore(scope.get(a_key))
@@ -145,12 +140,12 @@ test "shutdown runs built services newest-first and skips unbuilt ones" {
 test "shutdown collects hook failures but still runs remaining hooks" {
   let scope = @do.Scope::new()
   let ran : Array[String] = []
-  let bad_key : @do.Key[Handle] = @do.Key::new("bad")
-  let good_key : @do.Key[Handle] = @do.Key::new("good")
-  scope.provide_with_shutdown(bad_key, _ => { tag: "BAD", }, _h => {
+  let bad_key = scope.provide("bad", _ => { tag: "BAD", }, shutdown=_h => {
     raise Kaboom("hook exploded")
   })
-  scope.provide_with_shutdown(good_key, _ => { tag: "GOOD", }, h => {
+  let good_key = scope.provide("good", _ => { tag: "GOOD", }, shutdown=fn(
+    h : Handle,
+  ) {
     ran.push(h.tag)
   })
   ignore(scope.get(bad_key))
@@ -167,12 +162,11 @@ test "shutdown collects hook failures but still runs remaining hooks" {
 
 ///|
 test "the memoized instance lives in the key, not the scope" {
-  let key : @do.Key[Counter] = @do.Key::new("shared")
   let s1 = @do.Scope::new()
-  let s2 = @do.Scope::new()
-  s1.provide(key, _ => { n: 41, })
+  let key = s1.provide("shared", _ => { n: 41, })
   ignore(s1.get(key))
-  // Same Key, different scope: returns s1's instance without even needing
-  // a provider registered in s2. Share keys only within one scope graph.
+  let s2 = @do.Scope::new()
+  // Same key, different scope: returns s1's instance. Share keys only
+  // within one scope's wiring graph.
   inspect(s2.get(key).n, content="41")
 }

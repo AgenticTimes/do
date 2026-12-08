@@ -6,22 +6,24 @@ MoonBit 的惰性依赖注入容器，设计上对标 Go 的 [samber/do](https:/
 
 纯 `moonbitlang/core` 实现，零反射、零 FFI，各后端（native / wasm / js）通用。
 
-## 为什么需要 Key
+## Key 去哪了
 
-samber/do 用**类型**定位服务：`do.Provide(injector, NewUserStore)` 和 `do.Invoke[*Greeter](injector)` 背后靠 `reflect` 把构造函数的返回类型变成运行时服务名。MoonBit 的泛型在运行时擦除——没有 `reflect.TypeOf` 可以当索引。显式的类型化 `Key[T]` 就是反射的替代品：每个服务一个常量，只声明一次。
+samber/do 用**类型**定位服务：`reflect` 把构造函数的返回类型变成运行时服务名。MoonBit 的泛型在运行时擦除——没有 `reflect.TypeOf`，也没有宏——所以**必然**需要某个运行时值来承载类型，这是语言边界，绕不开。
 
-其余全部一一对应：
+`do` 的做法是让这个值**隐身**：
+
+- `provide` **返回**类型化 key，`T` 从你的 provider 自动推断——你永远不用写 `Key[T]`，也不用构造它。
+- 入口服务连 key 变量都不需要——`build` 直接返回服务本身。
 
 | samber/do | AgenticTimes/do |
 |---|---|
 | `injector := do.New()` | `let scope = @do.Scope::new()` |
-| `do.Provide(injector, NewUserStore)` | `scope.provide(store_key, ...)` |
-| provider 里的 `do.MustInvoke[UserStore](i)` | provider 里的 `scope.get(store_key)` |
-| `do.Invoke[*Greeter](injector)` | `scope.get(greeter_key)` |
+| `do.Provide(injector, NewUserStore)` | `let store = scope.provide("user_store", ...)` |
+| provider 里的 `do.MustInvoke[UserStore](i)` | provider 里的 `scope.get(store)` |
+| `do.Invoke[*Greeter](injector)` | `scope.build("greeter", ...)` |
 | `do.Shutdown(injector)` | `scope.shutdown()` |
-| `Service.Shutdowner` 接口 | `provide_with_shutdown(key, make, hook)` |
 
-
+## 安装
 
 ```bash
 moon add AgenticTimes/do
@@ -55,29 +57,28 @@ fn Greeter::greet(self : Greeter, id : Int) -> String {
   "Hello, " + self.store.get_name(id)
 }
 
-// --- key：每个服务一个，只声明一次（这就是被反射藏掉的部分） ---
-let store_key : @do.Key[MemoryUserStore] = @do.Key::new("user_store")
-let greeter_key : @do.Key[Greeter] = @do.Key::new("greeter")
-
-// --- 装配 ---
+// --- 装配：provide 返回句柄，T 从 provider 自动推断 ---
 let scope = @do.Scope::new()
-scope.provide(store_key, _ => MemoryUserStore::{})
-// 下面这行就是我们的 do.MustInvoke[UserStore](i)
-scope.provide(greeter_key, scope => Greeter::{ store: scope.get(store_key) })
+let store = scope.provide("user_store", _ => MemoryUserStore::{})
 
-// --- 解析（我们的 do.Invoke[*Greeter](injector)） ---
-let greeter = scope.get(greeter_key)
+// provider 内的 scope.get(store) 就是我们的 do.MustInvoke[UserStore](i)
+// build = 注册 + 立即解析：入口服务全程不碰 key
+let greeter = scope.build("greeter", scope => Greeter::{ store: scope.get(store) })
 println(greeter.greet(1)) // Hello, Alice
-```
 
-优雅关闭——已构建服务按逆序执行钩子，失败被收集而不中断：
-
-```moonbit
+// --- 优雅关闭：钩子经 shutdown= 注册，逆序执行 ---
 let failures : Array[(String, @do.ServiceError)] = scope.shutdown()
 ```
 
+带清理钩子的 provider：
 
-错误处理：`Scope::get` 可能抛出 `@do.ServiceError`（`NotProvided` / `Cyclic`），或透传 provider 自身抛出的任意错误。消费方用 `is` 模式解构：
+```moonbit
+let db_key = scope.provide("db", _ => Db::open("sqlite::memory:"), shutdown=db => {
+  db.close()
+})
+```
+
+错误处理：`Scope::get` / `Scope::build` 可能抛出 `@do.ServiceError`（`NotProvided` / `Cyclic`），或透传 provider 自身抛出的任意错误。消费方用 `is` 模式解构：
 
 ```moonbit
 try {
@@ -95,16 +96,16 @@ try {
 
 ## 语义说明
 
-- **惰性 + 单次**：provider 在首次 `get` 时执行，实例记忆化在 `Key[T]` 内部；provider 抛错不留状态，下次 `get` 可重试。
+- **惰性 + 单次**：provider 在首次 `get`/`build` 时执行，实例记忆化在 key 内部；provider 抛错不留状态，下次解析可重试。
 - **循环依赖**：构建中再次解析同一 key 会抛 `Cyclic`，不会死循环。
-- **Key 即身份**：实例记忆化在 `Key` 值里，共享 `Key` 即共享实例（跨 scope 亦然）。约定：每个服务一个 key，每个进程一个 scope。
+- **Key 即身份**：实例记忆化在 `Key` 值里，共享 key 即共享实例（跨 scope 亦然）。key 只应在一个 scope 的装配图内流转。
 - **关闭顺序**：按"创建完成"的逆序执行，未构建过的服务跳过；钩子失败不中断其余清理，失败以 `(服务名, ServiceError)` 数组返回。
 - **线程模型**：容器非线程安全。适用于单事件循环的 async 服务（如 `moonbitlang/core/async` 的 HTTP server）；不要在 provider 内 await——依赖图应在启动时同步构建。
 
 ## 开发
 
 ```bash
-moon test                # 7 个用例：记忆化、依赖注入、循环检测、重试、关闭顺序与失败收集
+moon test                # 9 个用例：记忆化、依赖注入、build、循环检测、重试、key 身份、关闭顺序与失败收集
 moon publish --dry-run   # 发布前校验
 ```
 
