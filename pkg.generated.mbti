@@ -20,6 +20,7 @@ pub struct Key[T] {
   // private fields
 }
 pub fn[T] Key::name(Self[T]) -> String
+pub fn[T] Key::new(String) -> Self[T]
 
 pub struct Scope {
   // private fields
@@ -28,6 +29,7 @@ pub fn[T] Scope::build(Self, (Self) -> T raise, name? : String, shutdown? : (T) 
 pub fn[T] Scope::get(Self, Key[T]) -> T raise
 pub fn Scope::new() -> Self
 pub fn[T] Scope::provide(Self, (Self) -> T raise, name? : String, shutdown? : (T) -> Unit raise) -> Key[T]
+pub fn[T] Scope::register(Self, Key[T], (Self) -> T raise, shutdown? : (T) -> Unit raise) -> Unit
 pub fn Scope::shutdown(Self) -> Array[(String, ServiceError)]
 
 // Type aliases

@@ -1,11 +1,16 @@
 // do: a tiny lazy service container inspired by Go's samber/do.
 //
 // samber/do locates services by type through runtime reflection; MoonBit
-// generics are erased at runtime, so the typed `Key[T]` handle returned by
-// [Scope::provide] plays that role — it is the type's only runtime footprint.
-// The memoized instance lives inside the key, while the scope keeps only
-// erased initializer closures and lifecycle bookkeeping. No reflection, no
-// FFI; portable across backends.
+// generics are erased at runtime, so the typed `Key[T]` handle plays that
+// role — it is the type's only runtime footprint. Two wiring styles:
+//
+// * **keyed** (Go-like): keys are top-level constants in one central module;
+//   any context holding the scope resolves via `scope.get(key)` — no key
+//   threading through signatures.
+// * **inline**: `provide` returns a fresh key for small, self-contained
+//   graphs that never leave the wiring site.
+//
+// The memoized instance lives inside the key. No reflection, no FFI.
 
 ///|
 /// Errors reported by [Scope::get] and [Scope::shutdown].
@@ -28,6 +33,18 @@ pub suberror ServiceError {
 pub struct Key[T] {
   priv name : String
   priv mut instance : T?
+}
+
+///|
+/// Declare a key as a **top-level constant in one central module**:
+/// `pub let db_key : @do.Key[Db] = @do.Key::new("db")`.
+///
+/// Any context that imports that module can then wire with
+/// [Scope::register] and resolve with [Scope::get] — the closest MoonBit
+/// analog to Go's type-based lookup, with no key threading through
+/// function signatures.
+pub fn[T] Key::new(name : String) -> Key[T] {
+  { name, instance: None, }
 }
 
 ///|
@@ -60,8 +77,8 @@ pub struct Scope {
   /// into its key, because a String-keyed map cannot carry the result type
   /// `T` itself.
   priv inits : @hashmap.HashMap[String, (Scope) -> Unit raise]
-  /// Shutdown hooks registered through the `shutdown~` argument of
-  /// [Scope::provide].
+  /// Shutdown hooks registered through the `shutdown?` argument of
+  /// [Scope::provide] / [Scope::register].
   priv hooks : @hashmap.HashMap[String, () -> Unit raise]
   /// Service names in completion order; [Scope::shutdown] walks this
   /// backwards, so dependencies always shut down after their dependents.
@@ -79,23 +96,59 @@ pub fn Scope::new() -> Scope {
 }
 
 ///|
-/// Register a lazy provider and get back the typed handle for
-/// resolving it with [Scope::get]. `T` is inferred from the provider, so no
-/// key declaration is needed:
+/// Shared wiring logic: store the provider and optional hook under the
+/// key's name.
+fn[T] Scope::attach(
+  self : Scope,
+  key : Key[T],
+  make : (Scope) -> T raise,
+  shutdown? : (T) -> Unit raise,
+) -> Unit {
+  self.inits.set(key.name, scope => {
+    let instance = make(scope)
+    key.instance = Some(instance)
+  })
+  match shutdown {
+    Some(hook) =>
+      self.hooks.set(key.name, () => {
+        match key.instance {
+          Some(instance) => hook(instance)
+          None => ()
+        }
+      })
+    None => ()
+  }
+}
+
+///|
+/// Keyed wiring (the Go-like style): register a lazy provider for a key
+/// declared at module level. Nothing runs until the first [Scope::get];
+/// re-registering replaces the provider while the service is not built yet.
 ///
 /// ```mbt skip
-/// let store_key = scope.provide("store", _ => MemoryStore::{ })
+/// scope.register(db_key, _ => Db::open("sqlite::memory:"))
 /// ```
+pub fn[T] Scope::register(
+  self : Scope,
+  key : Key[T],
+  make : (Scope) -> T raise,
+  shutdown? : (T) -> Unit raise,
+) -> Unit {
+  self.attach(key, make, shutdown?)
+}
+
+///|
+/// Inline wiring: register a lazy provider and get back its typed handle.
+/// `T` is inferred from the provider, and the name is optional diagnostics
+/// (auto-named `svc#N` when omitted). For graphs whose keys must be
+/// reachable from other contexts, prefer [Scope::register] with
+/// module-level keys instead — a returned key would otherwise have to be
+/// threaded through every intermediate function signature.
 ///
-/// Nothing runs until the first [Scope::get]. Re-registering the same name
-/// silently replaces the provider while the service has not been built yet.
-///
-/// The name is optional diagnostics: it shows up in error messages and
-/// shutdown failures. Omit it and the service is auto-named `svc#N`.
-///
-/// Pass `shutdown=` to register a cleanup hook. Hooks of built services run
-/// in reverse completion order when [Scope::shutdown] is called; the hook
-/// is skipped if the service was never resolved.
+/// Nothing runs until the first [Scope::get]. Pass `shutdown=` to register
+/// a cleanup hook: hooks of built services run in reverse completion order
+/// when [Scope::shutdown] is called; the hook is skipped if the service
+/// was never resolved.
 pub fn[T] Scope::provide(
   self : Scope,
   make : (Scope) -> T raise,
@@ -110,20 +163,7 @@ pub fn[T] Scope::provide(
     }
   }
   let key : Key[T] = { name, instance: None, }
-  self.inits.set(name, scope => {
-    let instance = make(scope)
-    key.instance = Some(instance)
-  })
-  match shutdown {
-    Some(hook) =>
-      self.hooks.set(name, () => {
-        match key.instance {
-          Some(instance) => hook(instance)
-          None => ()
-        }
-      })
-    None => ()
-  }
+  self.attach(key, make, shutdown?)
   key
 }
 

@@ -6,22 +6,19 @@ A lazy dependency-injection container for MoonBit, modeled after Go's [samber/do
 
 Built on `moonbitlang/core` only — no reflection, no FFI, portable across backends (native / wasm / js).
 
-## Where the key went
+## Where the key went — and the trade you cannot escape
 
-samber/do finds services by *type*: `reflect` turns the constructor's return type into a runtime service name. MoonBit generics are erased at runtime — no `reflect.TypeOf`, no macros — so **some** runtime value must carry the type; it cannot be wished away.
+samber/do finds services by *type*: `reflect` turns the constructor's return type into a runtime service name. MoonBit generics are erased at runtime — no `reflect.TypeOf`, no macros — so **some** runtime value must carry the type. Since that value has to live somewhere, one of three properties must go:
 
-What `do` does instead is make that value invisible:
+| wiring style | globals? | threading? | lazy resolve anywhere? |
+|---|---|---|---|
+| keys as top-level constants (`Key::new` + `register`) | yes | no | yes |
+| keys returned by `provide`, threaded through signatures | no | yes | yes |
+| **keys as locals inside `boot()` — the scope never escapes** | no | no | no (consumers get plain values) |
 
-- `provide` **returns** the typed key; `T` is inferred from your provider, so you never write `Key[T]` or construct one.
-- The entry-point service needs no key variable at all — `build` returns the service itself.
+Go gets all three from reflection; in MoonBit you pick two. For most apps the third row is the sweet spot, and it is exactly how `samber/do` apps end up anyway — wiring in `main`, values flowing outward.
 
-| samber/do | AgenticTimes/do |
-|---|---|
-| `injector := do.New()` | `let scope = @do.Scope::new()` |
-| `do.Provide(injector, NewUserStore)` | `let store = scope.provide(_ => ...)` |
-| `do.MustInvoke[UserStore](i)` inside a provider | `scope.get(store)` inside a provider |
-| `do.Invoke[*Greeter](injector)` | `scope.build("greeter", ...)` |
-| `do.Shutdown(injector)` | `scope.shutdown()` |
+## Install
 
 ## Install
 
@@ -39,7 +36,9 @@ import {
 
 ## Usage
 
-The samber/do README example (user store + greeter), ported line by line:
+The samber/do README example (user store + greeter), ported line by line —
+wiring is a `boot` function whose keys are **locals**; consumers receive
+plain values and the container never escapes:
 
 ```moonbit
 // --- services ---
@@ -57,18 +56,26 @@ fn Greeter::greet(self : Greeter, id : Int) -> String {
   "Hello, " + self.store.get_name(id)
 }
 
-// --- wiring: provide returns the handle, T inferred from the provider ---
-// names are optional diagnostics; omit them and services get auto-named
-let scope = @do.Scope::new()
-let store = scope.provide(_ => MemoryUserStore::{})
+struct App {
+  greeter : Greeter
+}
 
-// `scope.get(store)` inside a provider is our do.MustInvoke[UserStore](i).
-// build = register + resolve now: the entry service never touches a key.
-let greeter = scope.build(scope => Greeter::{ store: scope.get(store) })
-println(greeter.greet(1)) // Hello, Alice
+// --- wiring: keys are locals, no globals, no threading ---
+fn boot() -> (App, @do.Scope) {
+  let scope = @do.Scope::new()
+  let store = scope.provide(_ => MemoryUserStore::{})
+  // `scope.get(store)` inside a provider is our do.MustInvoke[UserStore](i)
+  let greeter = scope.build(_ => Greeter::{ store: scope.get(store) })
+  ({ greeter, }, scope)
+}
 
-// --- graceful shutdown: hooks registered via shutdown=..., newest first ---
-let failures : Array[(String, @do.ServiceError)] = scope.shutdown()
+fn main {
+  let (app, scope) = boot()
+  println(app.greeter.greet(1)) // Hello, Alice
+  let failures : Array[(String, @do.ServiceError)] = scope.shutdown()
+  // ...
+}
+
 ```
 
 A provider with a cleanup hook:

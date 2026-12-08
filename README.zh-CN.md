@@ -6,22 +6,19 @@ MoonBit 的惰性依赖注入容器，设计上对标 Go 的 [samber/do](https:/
 
 纯 `moonbitlang/core` 实现，零反射、零 FFI，各后端（native / wasm / js）通用。
 
-## Key 去哪了
+## Key 去哪了——逃不掉的三选二
 
-samber/do 用**类型**定位服务：`reflect` 把构造函数的返回类型变成运行时服务名。MoonBit 的泛型在运行时擦除——没有 `reflect.TypeOf`，也没有宏——所以**必然**需要某个运行时值来承载类型，这是语言边界，绕不开。
+samber/do 用**类型**定位服务：`reflect` 把构造函数的返回类型变成运行时服务名。MoonBit 泛型运行时擦除——没有 `reflect.TypeOf`、没有宏——所以**必然**存在一个承载类型的运行时值。它总得住在某个地方，于是三选一：
 
-`do` 的做法是让这个值**隐身**：
+| 装配风格 | 全局？ | 穿签名传参？ | 任意上下文惰性解析？ |
+|---|---|---|---|
+| key 作顶层常量（`Key::new` + `register`） | 是 | 否 | 是 |
+| key 由 `provide` 返回、随签名传递 | 否 | 是 | 是 |
+| **key 是 `boot()` 里的局部变量——容器不出 boot** | 否 | 否 | 否（消费者拿纯值） |
 
-- `provide` **返回**类型化 key，`T` 从你的 provider 自动推断——你永远不用写 `Key[T]`，也不用构造它。
-- 入口服务连 key 变量都不需要——`build` 直接返回服务本身。
+Go 靠反射三者兼得；MoonBit 只能选两个。多数应用的甜点是第三行——这也正是 samber/do 应用的实际形态：`main` 里装配，值往外流。
 
-| samber/do | AgenticTimes/do |
-|---|---|
-| `injector := do.New()` | `let scope = @do.Scope::new()` |
-| `do.Provide(injector, NewUserStore)` | `let store = scope.provide(_ => ...)` |
-| provider 里的 `do.MustInvoke[UserStore](i)` | provider 里的 `scope.get(store)` |
-| `do.Invoke[*Greeter](injector)` | `scope.build("greeter", ...)` |
-| `do.Shutdown(injector)` | `scope.shutdown()` |
+## 安装
 
 ## 安装
 
@@ -39,7 +36,8 @@ import {
 
 ## 用法
 
-samber/do README 的示例（用户存储 + 问候器），逐行平移：
+samber/do README 的示例（用户存储 + 问候器），逐行平移——
+装配是一个 `boot` 函数，key 是**局部变量**；消费者拿纯值，容器不出 boot：
 
 ```moonbit
 // --- 服务定义 ---
@@ -57,18 +55,26 @@ fn Greeter::greet(self : Greeter, id : Int) -> String {
   "Hello, " + self.store.get_name(id)
 }
 
-// --- 装配：provide 返回句柄，T 从 provider 自动推断 ---
-// 名字是可选的诊断信息；不写就自动叫 svc#N
-let scope = @do.Scope::new()
-let store = scope.provide(_ => MemoryUserStore::{})
+struct App {
+  greeter : Greeter
+}
 
-// provider 内的 scope.get(store) 就是我们的 do.MustInvoke[UserStore](i)
-// build = 注册 + 立即解析：入口服务全程不碰 key
-let greeter = scope.build(scope => Greeter::{ store: scope.get(store) })
-println(greeter.greet(1)) // Hello, Alice
+// --- 装配：key 是局部变量，无全局、无传参 ---
+fn boot() -> (App, @do.Scope) {
+  let scope = @do.Scope::new()
+  let store = scope.provide(_ => MemoryUserStore::{})
+  // provider 内的 scope.get(store) 就是我们的 do.MustInvoke[UserStore](i)
+  let greeter = scope.build(_ => Greeter::{ store: scope.get(store) })
+  ({ greeter, }, scope)
+}
 
-// --- 优雅关闭：钩子经 shutdown= 注册，逆序执行 ---
-let failures : Array[(String, @do.ServiceError)] = scope.shutdown()
+fn main {
+  let (app, scope) = boot()
+  println(app.greeter.greet(1)) // Hello, Alice
+  let failures : Array[(String, @do.ServiceError)] = scope.shutdown()
+  // ...
+}
+
 ```
 
 带清理钩子的 provider：
